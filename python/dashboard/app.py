@@ -1018,7 +1018,7 @@ def page_benchmark(p, tiers):
     m[1].metric("Archive one month", "26.17 s -> 0.42 s", "62x, redo 499 -> 6 MB",
                 delta_color="off")
     m[2].metric("Monthly job", "31.3 s -> 3.5 s", "8.9x, redo 3.8x lower", delta_color="off")
-    m[3].metric("Retained data", "4552 -> 2570 MB", "-44 %", delta_color="off")
+    m[3].metric("Retained data", "4552 -> 2562 MB", "-44 %", delta_color="off")
     charts = sorted((ROOT / "results" / "charts").glob("*.png"))
     for i in range(0, len(charts), 2):
         cols = st.columns(2)
@@ -1042,6 +1042,287 @@ def page_log(p, tiers):
                  column_config={"message": st.column_config.TextColumn(width="large")})
 
 
+OBJECT_ROLES = {
+    "BILLING_RECORDS": "Optimised design: HOT + WARM months, one interval partition per month",
+    "BILLING_ARCHIVE": "ARCHIVE tier: months 37-60, filled by EXCHANGE PARTITION, compressed",
+    "BILLING_XCHG": "Exchange table between the two partitioned tables, empty between runs",
+    "BILLING_RECORDS_BASE": "Baseline: the original heap table (comparison only)",
+    "BILLING_ARCHIVE_BASE": "Baseline archive, filled by INSERT + DELETE during the benchmark",
+    "BILLING_CONTROL_TOTALS": "Reference counts and sums per month, captured at load",
+    "BILLING_LOAD_STAGE": "Staging table for the monthly-load benchmark",
+    "CUSTOMERS": "Reference data: 500,000 subscribers",
+    "TARIFF_PLANS": "Reference data: 20 tariff plans",
+    "DLM_CONFIG": "Lifecycle policy (hot / online / retention months)",
+    "DLM_JOB_LOG": "Audit trail of every lifecycle action",
+    "BILLING_ALL": "View: BILLING_RECORDS union all BILLING_ARCHIVE (analysts)",
+    "BILLING_ALL_BASE": "View: the same over the baseline tables",
+    "BILLING_CURRENT_V": "View: the HOT window the application may read and write",
+}
+
+
+def page_objects(p, tiers):
+    st.header("Database objects (schema TELCO_OWNER)")
+    callout("Read-only view of the data dictionary: every table and view of the project, "
+            "its partitions, indexes and a sample of its rows.")
+    tabs = q("""select table_name name, 'TABLE' type, partitioned, tablespace_name, num_rows
+                from user_tables
+                union all
+                select view_name, 'VIEW', null, null, null from user_views
+                order by 2, 1""")
+    tabs["role"] = tabs.name.map(OBJECT_ROLES).fillna("")
+    st.dataframe(tabs, hide_index=True, use_container_width=True,
+                 column_config={"num_rows": st.column_config.NumberColumn("rows (stats)",
+                                                                          format="%d"),
+                                "role": st.column_config.TextColumn(width="large")})
+
+    name = st.selectbox("Open a table or view", list(tabs.name),
+                        index=list(tabs.name).index("BILLING_RECORDS")
+                        if "BILLING_RECORDS" in list(tabs.name) else 0)
+    st.subheader(name)
+    if OBJECT_ROLES.get(name):
+        st.caption(OBJECT_ROLES[name])
+    t_cols, t_parts, t_idx, t_rows = st.tabs(["Columns", "Partitions", "Indexes", "Sample rows"])
+
+    with t_cols:
+        st.dataframe(q("""select column_name, data_type, data_length, nullable
+                          from user_tab_columns where table_name = :t order by column_id""",
+                       {"t": name}), hide_index=True, use_container_width=True)
+    with t_parts:
+        parts = q("""select partition_name, high_value, tablespace_name, compression,
+                            read_only, num_rows
+                     from user_tab_partitions where table_name = :t
+                     order by partition_position""", {"t": name})
+        if parts.empty:
+            st.info("Not partitioned.")
+        else:
+            st.caption(f"{len(parts)} partitions. P_INITIAL is the empty anchor partition "
+                       "that interval partitioning starts from. TELCO_HOT + not compressed = "
+                       "HOT; TELCO_ARCH + compressed + read only = WARM or ARCHIVE.")
+            st.dataframe(parts.drop(columns="high_value"), hide_index=True,
+                         use_container_width=True)
+    with t_idx:
+        idx = q("""select i.index_name, i.uniqueness, i.partitioned,
+                          nvl(pi.locality, 'GLOBAL') locality, i.tablespace_name,
+                          (select listagg(c.column_name, ', ') within group
+                                  (order by c.column_position)
+                           from user_ind_columns c where c.index_name = i.index_name) columns
+                   from user_indexes i
+                   left join user_part_indexes pi on pi.index_name = i.index_name
+                   where i.table_name = :t and i.index_type <> 'LOB'
+                   order by 1""", {"t": name})
+        if idx.empty:
+            st.info("No index (views have none; they use the indexes of their tables).")
+        else:
+            st.dataframe(idx, hide_index=True, use_container_width=True)
+    with t_rows:
+        # name comes from the dictionary list above, never from free text
+        st.dataframe(q(f'select * from "{name}" fetch first 10 rows only'),
+                     hide_index=True, use_container_width=True)
+
+
+# ------------------------------------------------------------------ sign-in
+# Oracle checks the password: the dashboard opens a real connection with what
+# the user typed and never stores the password. TELCO_OWNER then uses the
+# dashboard's own pool; the two other accounts keep their own connection in
+# the browser session and only see their workspace.
+ACCOUNTS = {
+    "TELCO_OWNER": "DBA: owns the tables and runs the lifecycle job",
+    "TELCO_ANALYST": "Finance / audit: reads the whole history, read-only",
+    "TELCO_APP": "Billing application: reads and writes the current months only",
+}
+
+
+def page_login():
+    html(f'<div class="hdr"><div class="brand"><div class="logo">{icon("db", 24, "#fff")}</div>'
+         f'<div><div class="t">Telecom Billing &middot; Data Lifecycle Management</div>'
+         f'<div class="s">Sign in with an Oracle account of the project</div></div></div></div>')
+    _, mid, _ = st.columns([1, 2, 1])
+    with mid:
+        st.subheader("Sign in")
+        user = st.radio("Account", list(ACCOUNTS), format_func=lambda u: f"{u} - {ACCOUNTS[u]}")
+        with st.form("login"):
+            pw = st.text_input("Password", type="password")
+            ok = st.form_submit_button("Sign in", type="primary", icon=":material/login:")
+        st.caption("The password is checked by Oracle itself (a real connection is opened). "
+                   "Each account then sees only what its privileges allow.")
+        if ok:
+            try:
+                conn = oracledb.connect(user=user, password=pw, dsn=_dsn())
+            except oracledb.DatabaseError as exc:
+                show_error(str(exc.args[0].message).splitlines()[0])
+                return
+            if user == "TELCO_OWNER":
+                conn.close()
+            else:
+                st.session_state["user_conn"] = conn
+            st.session_state["auth"] = user
+            st.rerun()
+
+
+def sign_out():
+    conn = st.session_state.pop("user_conn", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except oracledb.Error:
+            pass
+    for k in list(st.session_state):
+        del st.session_state[k]
+    st.rerun()
+
+
+def uq(sql: str, binds=None) -> pd.DataFrame:
+    """Query with the signed-in account's own connection (ANALYST / APP)."""
+    cur = st.session_state["user_conn"].cursor()
+    cur.execute(sql, binds or {})
+    cols = [c[0].lower() for c in cur.description]
+    return pd.DataFrame(cur.fetchall(), columns=cols)
+
+
+def try_statement(sql: str, binds=None):
+    """Run one statement as the signed-in account, show the outcome, roll back."""
+    conn = st.session_state["user_conn"]
+    try:
+        cur = conn.cursor()
+        cur.execute(sql, binds or {})
+        n = cur.rowcount
+        conn.rollback()
+        st.success(f"Allowed ({n} row{'s' if n != 1 else ''}). Rolled back: the data is unchanged.",
+                   icon=":material/check_circle:")
+    except oracledb.DatabaseError as exc:
+        conn.rollback()
+        lines = [l.strip() for l in str(exc.args[0].message).splitlines() if l.strip()]
+        # ORA-06550 only gives a position; the PLS- line below it says why
+        pls = next((l for l in lines if l.startswith("PLS-")), None)
+        msg = lines[0] if not pls else f"{lines[0].split(':')[0]}: {pls}"
+        st.error(f"Refused by Oracle: {msg}", icon=":material/block:")
+
+
+MONTHS = [f"{y}-{m:02d}" for y in range(2021, 2027) for m in range(1, 13)
+          if "2021-11" <= f"{y}-{m:02d}" <= "2026-10"]
+
+
+def _month_range(label: str):
+    d1 = dt.datetime.strptime(label, "%Y-%m").date()
+    return d1, add_months(d1, 1)
+
+
+def page_analyst(p, tiers):
+    st.header("Analyst workspace (TELCO_ANALYST)")
+    callout("Read-only access to the whole retained history through the view "
+            "<code>BILLING_ALL</code> (online table + archive). Every write is refused by Oracle.")
+
+    st.subheader("1. Monthly revenue report")
+    month = st.selectbox("Month", MONTHS, index=MONTHS.index("2026-10"), key="an_rev")
+    if st.button("Run the report", type="primary", icon=":material/query_stats:"):
+        d1, d2 = _month_range(month)
+        t0 = time.perf_counter()
+        df = uq("""select service_type, count(*) records, round(sum(amount), 2) revenue
+                   from telco_owner.billing_all
+                   where bill_date >= :d1 and bill_date < :d2
+                   group by service_type order by service_type""", {"d1": d1, "d2": d2})
+        st.session_state["an_rev_res"] = (month, df, (time.perf_counter() - t0) * 1000)
+    if "an_rev_res" in st.session_state:
+        m, df, ms = st.session_state["an_rev_res"]
+        st.caption(f"Revenue of {m} by service, read from BILLING_ALL in {ms:,.0f} ms.")
+        st.dataframe(df, hide_index=True, use_container_width=True)
+
+    st.subheader("2. Disputed bills of an archived month")
+    month2 = st.selectbox("Month", MONTHS, index=MONTHS.index("2022-03"), key="an_disp")
+    if st.button("Find the disputed bills", icon=":material/search:"):
+        d1, d2 = _month_range(month2)
+        df = uq("""select record_id, customer_id, bill_date, service_type, amount
+                   from telco_owner.billing_all
+                   where bill_date >= :d1 and bill_date < :d2 and payment_status = 'DISPUTED'
+                   order by bill_date""", {"d1": d1, "d2": d2})
+        st.session_state["an_disp_res"] = (month2, df)
+    if "an_disp_res" in st.session_state:
+        m, df = st.session_state["an_disp_res"]
+        st.metric(f"Disputed bills of {m}", f"{len(df):,}")
+        st.dataframe(df.head(50), hide_index=True, use_container_width=True)
+
+    st.subheader("3. Try something an analyst may not do")
+    actions = {
+        "Delete the disputed bills of 2022-03":
+            "delete from telco_owner.billing_all where bill_date >= date '2022-03-01' "
+            "and bill_date < date '2022-04-01' and payment_status = 'DISPUTED'",
+        "Change the amount of a bill":
+            "update telco_owner.billing_all set amount = 0 where record_id = 1",
+        "Read the retention policy (DLM_CONFIG)":
+            "select * from telco_owner.dlm_config",
+        "Read the archive table directly":
+            "select count(*) from telco_owner.billing_archive",
+        "Run the monthly job":
+            "begin telco_owner.dlm_pkg.run_lifecycle(p_dry_run => true); end;",
+    }
+    choice = st.selectbox("Action", list(actions), key="an_try")
+    st.code(actions[choice], language="sql")
+    if st.button("Try it", icon=":material/gpp_bad:", key="an_try_btn"):
+        try_statement(actions[choice])
+
+
+def page_app(p, tiers):
+    st.header("Billing application (TELCO_APP)")
+    callout("The application sees only the current months through the view "
+            "<code>BILLING_CURRENT_V</code>. It can add new bills there; history is out of reach.")
+
+    st.subheader("1. A customer's recent bills")
+    cust = st.number_input("Customer id", min_value=1, max_value=500000, value=200939, step=1)
+    if st.button("Show the bills", type="primary", icon=":material/receipt_long:"):
+        st.session_state["app_bills"] = (cust, uq(
+            """select record_id, bill_date, service_type, duration_sec, volume_mb, amount,
+                      payment_status
+               from telco_owner.billing_current_v where customer_id = :c
+               order by bill_date desc fetch first 20 rows only""", {"c": int(cust)}))
+    if "app_bills" in st.session_state:
+        c, df = st.session_state["app_bills"]
+        st.caption(f"Customer {c}: the {len(df)} most recent bills of the current months.")
+        st.dataframe(df, hide_index=True, use_container_width=True)
+
+    st.subheader("2. Record a new call")
+    late_ok = demo_state(p, tiers) == "DONE"
+    dates = {"2026-10-15 (current month)": dt.datetime(2026, 10, 15, 10, 0)}
+    if late_ok:
+        dates["2022-03-15 (archived month)"] = dt.datetime(2022, 3, 15, 10, 0)
+        dates["2027-01-15 (future month)"] = dt.datetime(2027, 1, 15, 10, 0)
+    else:
+        st.caption("Dates outside the window are offered after the monthly job: a refused late "
+                   "insert can leave an empty partition, which the next monthly job removes.")
+    c1, c2 = st.columns(2)
+    when = c1.selectbox("Call date", list(dates))
+    secs = c2.number_input("Duration (seconds)", min_value=1, max_value=3600, value=300)
+    amount = round(secs * 0.012, 2)
+    st.caption(f"Amount {amount:.2f} DH + 20 % tax. The insert is rolled back after the test.")
+    if st.button("Insert the call", icon=":material/add_call:"):
+        try_statement(
+            """insert into telco_owner.billing_current_v
+                 (record_id, invoice_id, customer_id, plan_id, bill_date, service_type,
+                  region_code, duration_sec, volume_mb, amount, tax_amount, payment_status)
+               values (999000000001, 999000000001, :c, 1, :d, 'VOICE', 'RAB', :s, null,
+                       :a, :t, 'UNPAID')""",
+            {"c": int(cust), "d": dates[when], "s": int(secs), "a": amount,
+             "t": round(amount * 0.2, 2)})
+
+    st.subheader("3. Try something the application may not do")
+    actions = {
+        "Delete a customer's bills":
+            f"delete from telco_owner.billing_current_v where customer_id = {int(cust)}",
+        "Change the amount of a bill":
+            f"update telco_owner.billing_current_v set amount = 0 where customer_id = {int(cust)}",
+        "Read the archived history (BILLING_ALL)":
+            "select count(*) from telco_owner.billing_all",
+        "Change the retention policy":
+            "update telco_owner.dlm_config set param_value = '12' "
+            "where param_name = 'RETENTION_MONTHS'",
+        "Run the monthly job":
+            "begin telco_owner.dlm_pkg.run_lifecycle(p_dry_run => true); end;",
+    }
+    choice = st.selectbox("Action", list(actions), key="app_try")
+    st.code(actions[choice], language="sql")
+    if st.button("Try it", icon=":material/gpp_bad:", key="app_try_btn"):
+        try_statement(actions[choice])
+
+
 PAGES = {
     "Overview": (page_overview, ":material/dashboard:"),
     "1. Business query": (page_query, ":material/query_stats:"),
@@ -1051,6 +1332,7 @@ PAGES = {
     "5. Security": (page_security, ":material/shield:"),
     "Benchmark results": (page_benchmark, ":material/bar_chart:"),
     "Job log": (page_log, ":material/list_alt:"),
+    "Database objects": (page_objects, ":material/table_view:"),
 }
 
 
@@ -1083,22 +1365,44 @@ def sidebar(p, tiers):
     choice = st.sidebar.radio("Steps", list(PAGES), label_visibility="collapsed",
                               format_func=lambda k: f"{PAGES[k][1]} "
                                                     + re.sub(r"^(\d+)\. ", r"\1\\. ", k))
-    st.sidebar.divider()
-    st.sidebar.caption(f"Connected to {os.environ.get('ORACLE_PDB_SERVICE')} as TELCO_OWNER")
+    signed_in_box("TELCO_OWNER")
     return choice
+
+
+def signed_in_box(user: str):
+    st.sidebar.divider()
+    st.sidebar.caption(f"Signed in to {os.environ.get('ORACLE_PDB_SERVICE')} as **{user}**  \n"
+                       f"{ACCOUNTS[user]}")
+    if st.sidebar.button("Sign out", icon=":material/logout:"):
+        sign_out()
 
 
 def main():
     st.markdown(CSS, unsafe_allow_html=True)
+    user = st.session_state.get("auth")
+    if user is None:
+        page_login()
+        st.stop()
     try:
         p = params()
         tiers = tier_table()
     except Exception as exc:  # database down or schema missing
         st.error(f"Cannot read the database: {exc}")
         st.stop()
-    choice = sidebar(p, tiers)
+    if user == "TELCO_OWNER":
+        choice = sidebar(p, tiers)
+        header_band(p, demo_state(p, tiers))
+        PAGES[choice][0](p, tiers)
+        return
+    html(f'<div class="sb-logo"><div class="mk">{icon("db", 22, "#fff")}</div>'
+         f'<div><div class="t">Billing Data Lifecycle</div>'
+         f'<div class="s">Project 22 &middot; Oracle 19c</div></div></div>', st.sidebar)
+    signed_in_box(user)
     header_band(p, demo_state(p, tiers))
-    PAGES[choice][0](p, tiers)
+    try:
+        (page_analyst if user == "TELCO_ANALYST" else page_app)(p, tiers)
+    except oracledb.DatabaseError as exc:  # e.g. the session's connection was closed
+        show_error(f"{str(exc.args[0].message).splitlines()[0]} - sign out and sign in again.")
 
 
 main()

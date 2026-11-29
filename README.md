@@ -15,7 +15,7 @@ metadata purge - compared against the client's current design on the same data.
 | Purge | `DELETE` | `DROP PARTITION` |
 | Statistics | full table | incremental (new partition only) |
 
-**Web dashboard:** `scripts/07_dashboard.sh` starts a Streamlit page on http://localhost:8501 with the demonstration steps as buttons (tiers, query plans, dry run, incident and recovery, monthly job, security checks, benchmark). `--fresh` reloads the data first (~10 min); `--stop` stops it.
+**Web dashboard:** `scripts/07_dashboard.sh` starts a Streamlit page on http://localhost:8501 with the demonstration steps as buttons (tiers, query plans, dry run, incident and recovery, monthly job, security checks, benchmark). `--fresh` reloads the data first (~10 min); `--stop` stops it. You sign in with one of the three project accounts and its password from `.env` (Oracle checks it): `TELCO_OWNER` gets the demonstration steps, `TELCO_ANALYST` a read-only history workspace, `TELCO_APP` the current-months workspace. A `Database objects` page lists every table, partition and index.
 
 **Technical report (PDF):** [`report/Technical_Report.pdf`](report/Technical_Report.pdf) - LaTeX
 sources in `report/` (`report/build.sh`, needs XeLaTeX with the TeX Gyre fonts, e.g. TeX Live or
