@@ -1007,23 +1007,104 @@ def page_security(p, tiers):
                              column_config={"description": st.column_config.TextColumn(width="large")})
 
 
+QUERY_WHY = {
+    "Q1": "reads one monthly partition instead of the whole table",
+    "Q2": "index lookup on both; the local index is probed in 3 monthly partitions",
+    "Q3": "reads the 12 partitions of 2025 only",
+    "Q4": "reads the last 6 monthly partitions only",
+    "Q5": "primary-key lookup: 4 blocks on both designs",
+    "Q6": "no date filter, so no partition can be skipped (expected)",
+    "Q7": "reads one archived month instead of the whole table",
+}
+OPERATION_TEXT = {
+    "ARCHIVE": "move one month to the archive (baseline: INSERT + DELETE; "
+               "partitioned: two EXCHANGE PARTITION)",
+    "PURGE": "remove one month past 60 months (baseline: DELETE; partitioned: DROP PARTITION)",
+    "WARM": "compress one month and make it read-only (partitioned design only)",
+    "LOAD_MONTH": "load one new month of about 429,000 rows",
+}
+CHART_TEXT = [
+    ("queries_before_lio", "Blocks read by each query (full history)",
+     "Logical reads, the stable measure. Q1, Q3, Q4 and Q7 read only the months they ask for."),
+    ("queries_before_time", "Query time (full history)", "Median of 5 runs, in milliseconds."),
+    ("maintenance_time", "Time of one maintenance operation",
+     "Seconds per operation. WARM exists only in the partitioned design."),
+    ("maintenance_redo", "Redo written by one operation",
+     "Redo is Oracle's change log. EXCHANGE and DROP log almost nothing."),
+    ("queries_after_time", "Query time after the retention policy",
+     "The same queries once the old months are archived and purged."),
+    ("space_after", "Storage after the retention policy",
+     "Each table with its indexes. Compression of the WARM and ARCHIVE months."),
+]
+
+
+def _summary_rows(text: str, section: str, ncols: int):
+    part = text.split(section, 1)[1].split("\n## ", 1)[0]
+    rows = []
+    for line in part.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("| ") and len(cells) == ncols and not cells[0].startswith(("Query",
+                                                                                  "Operation")):
+            rows.append(cells)
+    return rows
+
+
 def page_benchmark(p, tiers):
     st.header("Benchmark on 23.76 million rows (final run)")
     summary = ROOT / "results" / "summary.md"
     if not summary.exists():
         st.warning("results/summary.md not found - run scripts/05_benchmark.sh.")
         return
+    text = summary.read_text()
+    callout("The same data and the same work on both designs. <b>Baseline</b> = the original "
+            "heap table (grey in the charts), <b>partitioned</b> = our design (blue). Lower is "
+            "better. Each query ran once to warm up, then 5 times; the median is kept.")
+
     m = st.columns(4)
     m[0].metric("Monthly report (Q1)", "14x faster", "54x fewer blocks", delta_color="off")
+    m[0].caption("Finance asks for last month's revenue by service.")
     m[1].metric("Archive one month", "26.17 s -> 0.42 s", "62x, redo 499 -> 6 MB",
                 delta_color="off")
+    m[1].caption("Moving one month to the archive table.")
     m[2].metric("Monthly job", "31.3 s -> 3.5 s", "8.9x, redo 3.8x lower", delta_color="off")
+    m[2].caption("Everything one month needs: archive and purge (plus compression).")
     m[3].metric("Retained data", "4552 -> 2562 MB", "-44 %", delta_color="off")
-    charts = sorted((ROOT / "results" / "charts").glob("*.png"))
+    m[3].caption("Disk space of the kept history, tables and indexes.")
+
+    st.subheader("The seven business queries")
+    st.caption("Blocks read (logical reads) on the full 72-month history, before the lifecycle.")
+    q_rows = _summary_rows(text, "## 1. Queries", 8)
+    st.table(pd.DataFrame(
+        [{"query": r[0], "what is asked": r[1], "baseline blocks": r[5],
+          "partitioned blocks": r[6], "fewer blocks": r[7], "why": QUERY_WHY.get(r[0], "")}
+         for r in q_rows]).set_index("query"))
+
+    st.subheader("Maintenance: one month")
+    ops = {}
+    for r in _summary_rows(text, "## 3. Maintenance", 7):
+        if r[0] in OPERATION_TEXT:
+            n = float(r[2].replace(",", ""))
+            ops.setdefault(r[0], {})[r[1]] = (r[4], f"{float(r[5].replace(',', '')) / n:,.1f}")
+    st.table(pd.DataFrame(
+        [{"operation": op, "what it does": OPERATION_TEXT[op],
+          "baseline s": ops[op].get("baseline", ("-", "-"))[0],
+          "partitioned s": ops[op].get("partitioned", ("-", "-"))[0],
+          "baseline redo MB": ops[op].get("baseline", ("-", "-"))[1],
+          "partitioned redo MB": ops[op].get("partitioned", ("-", "-"))[1]}
+         for op in OPERATION_TEXT if op in ops]).set_index("operation"))
+
+    st.subheader("Charts")
+    st.caption("Log scale: each grid line is 10 times the one below it, so a bar one line "
+               "lower means 10 times less.")
+    charts = [(ROOT / "results" / "charts" / f"{stem}.png", title, note)
+              for stem, title, note in CHART_TEXT]
+    charts = [c for c in charts if c[0].exists()]
     for i in range(0, len(charts), 2):
         cols = st.columns(2)
-        for col, path in zip(cols, charts[i:i + 2]):
-            col.image(str(path), caption=path.stem.replace("_", " "), use_container_width=True)
+        for col, (path, title, note) in zip(cols, charts[i:i + 2]):
+            col.markdown(f"**{title}**")
+            col.caption(note)
+            col.image(str(path), use_container_width=True)
     with st.expander("Full results (results/summary.md)"):
         text = "\n".join(l for l in summary.read_text().splitlines() if not l.startswith("!["))
         st.markdown(text)
