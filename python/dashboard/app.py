@@ -1132,19 +1132,96 @@ ACCOUNTS = {
 }
 
 
+LOGIN_CSS = """
+<style>
+section[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] { display: none; }
+.block-container { max-width: 1120px; padding-top: 4.2rem; }
+.lg-hero { position: relative; overflow: hidden; height: 100%; min-height: 470px;
+  border-radius: 18px; padding: 34px 34px 28px; color: #fff; display: flex;
+  flex-direction: column; gap: 22px;
+  background:
+    radial-gradient(circle at 105% -10%, rgba(255, 255, 255, .20) 0, transparent 40%),
+    radial-gradient(circle at -10% 115%, rgba(120, 180, 255, .30) 0, transparent 50%),
+    linear-gradient(150deg, #10304d 0%, #1f4e79 55%, #2b6cb0 100%);
+  box-shadow: 0 14px 40px rgba(20, 54, 86, .28); }
+.lg-hero .mk { width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center;
+  background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .28); }
+.lg-hero .eyebrow { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; opacity: .75;
+  font-weight: 700; }
+.lg-hero h1 { color: #fff; font-size: 30px; line-height: 1.15; margin: 4px 0 0; padding: 0;
+  letter-spacing: -.02em; }
+.lg-hero .lead { font-size: 15px; color: rgba(255, 255, 255, .86); line-height: 1.5; margin: 0; }
+.lg-feat { display: flex; flex-direction: column; gap: 12px; }
+.lg-feat > div { display: flex; gap: 12px; align-items: flex-start; font-size: 14px; line-height: 1.4; }
+.lg-feat > div > div { display: block; }
+.lg-feat .ic { flex: none; width: 30px; height: 30px; border-radius: 9px; display: grid;
+  place-items: center; background: rgba(255, 255, 255, .13); }
+.lg-feat b { display: block; font-size: 14.5px; }
+.lg-feat span { opacity: .78; }
+.lg-tiers { margin-top: auto; }
+.lg-tiers .bar { display: flex; height: 10px; border-radius: 99px; overflow: hidden; gap: 2px; }
+.lg-tiers .lbl { display: flex; justify-content: space-between; font-size: 11.5px; opacity: .8;
+  margin-top: 7px; font-weight: 600; letter-spacing: .04em; }
+.lg-head { font-size: 24px; font-weight: 800; color: var(--ink); letter-spacing: -.01em; margin: 6px 0 2px; }
+.lg-sub { color: var(--muted); font-size: 14px; margin-bottom: 14px; }
+/* account choice as cards */
+div[role="radiogroup"] { gap: 10px; }
+div[role="radiogroup"] > label { width: 100%; margin: 0; padding: 12px 14px; border-radius: 12px;
+  border: 1.5px solid var(--border); background: var(--surface);
+  transition: border-color .15s var(--ease), background .15s var(--ease), box-shadow .15s var(--ease); }
+div[role="radiogroup"] > label:hover { border-color: #b7c8dc; box-shadow: var(--shadow); }
+div[role="radiogroup"] > label:has(input:checked) { border-color: var(--accent-2);
+  background: var(--accent-soft); box-shadow: 0 0 0 3px rgba(43, 108, 176, .12); }
+div[role="radiogroup"] > label p { font-weight: 700; color: var(--ink); }
+div[role="radiogroup"] > label [data-testid="stCaptionContainer"] p,
+div[role="radiogroup"] > label small p { font-weight: 400; color: var(--muted); }
+[data-testid="stFormSubmitButton"] button,
+[data-testid="stFormSubmitButton"] button p { color: #fff; font-weight: 700; }
+[data-testid="stFormSubmitButton"] button { min-height: 44px; border-radius: 10px; }
+.lg-note { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; color: var(--muted);
+  margin-top: 4px; line-height: 1.45; }
+</style>
+"""
+
+
 def page_login():
-    html(f'<div class="hdr"><div class="brand"><div class="logo">{icon("db", 24, "#fff")}</div>'
-         f'<div><div class="t">Telecom Billing &middot; Data Lifecycle Management</div>'
-         f'<div class="s">Sign in with an Oracle account of the project</div></div></div></div>')
-    _, mid, _ = st.columns([1, 2, 1])
-    with mid:
-        st.subheader("Sign in")
-        user = st.radio("Account", list(ACCOUNTS), format_func=lambda u: f"{u} - {ACCOUNTS[u]}")
-        with st.form("login"):
-            pw = st.text_input("Password", type="password")
-            ok = st.form_submit_button("Sign in", type="primary", icon=":material/login:")
-        st.caption("The password is checked by Oracle itself (a real connection is opened). "
-                   "Each account then sees only what its privileges allow.")
+    st.markdown(LOGIN_CSS, unsafe_allow_html=True)
+    tiers = "".join(f'<span style="flex:{w};background:{TIER_COLORS[t]}"></span>'
+                    for t, w in (("PURGED", 11), ("ARCHIVE", 24), ("WARM", 24), ("HOT", 13)))
+    left, right = st.columns([1.05, 1], gap="large")
+    with left:
+        html(f'<div class="lg-hero">'
+             f'<div class="mk">{icon("db", 26, "#fff")}</div>'
+             f'<div><div class="eyebrow">Project 22 &middot; Oracle 19c</div>'
+             f'<h1>Telecom Billing<br>Data Lifecycle</h1></div>'
+             f'<p class="lead">23.76 million billing records, partitioned by month and moved '
+             f'from hot to archive by one monthly job.</p>'
+             f'<div class="lg-feat">'
+             f'<div><span class="ic">{icon("layers", 16, "#fff")}</span><div><b>Interval partitioning</b>'
+             f'<span>one partition per month, reports read only what they need</span></div></div>'
+             f'<div><span class="ic">{icon("archive", 16, "#fff")}</span><div><b>Compression and exchange archive</b>'
+             f'<span>months move between tiers in seconds, with no row lost</span></div></div>'
+             f'<div><span class="ic">{icon("shield", 16, "#fff")}</span><div><b>Least privilege</b>'
+             f'<span>three accounts, each limited to its own job</span></div></div>'
+             f'</div>'
+             f'<div class="lg-tiers"><div class="bar">{tiers}</div>'
+             f'<div class="lbl"><span>PURGED</span><span>ARCHIVE</span><span>WARM</span>'
+             f'<span>HOT</span></div></div>'
+             f'</div>')
+    with right:
+        html('<div class="lg-head">Sign in</div>'
+             '<div class="lg-sub">Choose an Oracle account of the project.</div>')
+        user = st.radio("Account", list(ACCOUNTS), label_visibility="collapsed",
+                        captions=[ACCOUNTS[u] for u in ACCOUNTS])
+        with st.form("login", border=False):
+            # fixed key: the placeholder changes with the account, the field must not
+            pw = st.text_input("Password", type="password", key="login_pw",
+                               placeholder=f"Password of {user}")
+            ok = st.form_submit_button("Sign in", type="primary", icon=":material/login:",
+                                       use_container_width=True)
+        html(f'<div class="lg-note">{icon("info", 15)}<span>Oracle checks the password itself: '
+             f'the dashboard opens a real connection and never stores it. Each account then sees '
+             f'only what its privileges allow.</span></div>')
         if ok:
             try:
                 conn = oracledb.connect(user=user, password=pw, dsn=_dsn())
