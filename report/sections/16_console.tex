@@ -1,0 +1,105 @@
+\chapter{Console Output of the Demonstration}\label{app:console}
+
+The scenarios of Chapter~\ref{ch:usage} can also be run from the command line with
+\code{scripts/06\_demo.sh} (one argument per step). The outputs below are copied from
+\code{results/demo/}, with blank lines and timing lines removed. Before step~1 the policy had been
+applied as of the previous month (2026-10).
+
+\section{State of the tiers}
+\needspace{0.25\textheight}
+\begin{lstlisting}[style=console, caption={\code{scripts/06\_demo.sh 1} (excerpt)}]
+=== BILLING_RECORDS partitions by tier ===
+TIER     TABLESPACE_N COMPRESS PARTITIONS FIRST_PART LAST_PART    NUM_ROWS
+-------- ------------ -------- ---------- ---------- ---------- ----------
+HOT      TELCO_HOT    DISABLED         13 P_202510   P_202610      5359479
+WARM     TELCO_ARCH   ENABLED          24 P_202310   P_202509      8656225
+=== BILLING_ARCHIVE partitions ===
+PARTITIONS FIRST_PART LAST_PART    NUM_ROWS
+---------- ---------- ---------- ----------
+        24 P_202110   P_202309      7049916
+\end{lstlisting}
+
+\section{Month-end revenue report (business scenario)}
+\needspace{0.25\textheight}
+\begin{lstlisting}[style=console, caption={Execution plans of the same query on both designs}]
+-- Baseline (heap table)
+| Id  | Operation          | Name                 | Rows  |
+|   0 | SELECT STATEMENT   |                      |       |
+|   1 |  HASH GROUP BY     |                      |     4 |
+|   2 |   TABLE ACCESS FULL| BILLING_RECORDS_BASE |   336K|
+
+-- Partitioned design
+| Id  | Operation               | Name            | Rows  | Pstart| Pstop |
+|   0 | SELECT STATEMENT        |                 |       |       |       |
+|   1 |  HASH GROUP BY          |                 |     4 |       |       |
+|   2 |   PARTITION RANGE SINGLE|                 |   429K|    73 |    73 |
+|   3 |    TABLE ACCESS FULL    | BILLING_RECORDS |   429K|    73 |    73 |
+\end{lstlisting}
+
+\section{Dry run of the monthly job}
+\needspace{0.25\textheight}
+\begin{lstlisting}[style=console, caption={\code{exec dlm\_pkg.run\_lifecycle(p\_dry\_run => true)} for 2026-11}]
+ACTION       MONTHS FIRST_MONTH   LAST_MONTH
+-------- ---------- ------------- ------------
+PURGE             1 2021-10       2021-10
+WARM              1 2025-10       2025-10
+ARCHIVE           1 2023-10       2023-10
+\end{lstlisting}
+
+\section{Incident: archive job crashes, then recovers}
+\needspace{0.25\textheight}
+\begin{lstlisting}[style=console, caption={Incident and recovery (\code{scripts/06\_demo.sh 4}, 16 s in total)}]
+=== Rows of 2023-10 before the incident ===
+     328606
+=== Archive job crashes right after step 1 (exchange out) ===
+ORA-20020: Simulated failure after step 1
+=== Where is the data? Not lost: it waits in BILLING_XCHG ===
+ROWS_IN_EXCHANGE_TABLE      328606
+=== Integrity check (2021-10 .. 2023-10) detects the incomplete month ===
+MONTHS_IN_ERROR             1
+=== Recovery: simply re-run the job ===
+PL/SQL procedure successfully completed.
+ROWS_ARCHIVED               328606
+ROWS_IN_EXCHANGE_TABLE      0
+MONTHS_IN_ERROR             0
+=== Audit trail ===
+ACTION    TARGET       STATUS   MESSAGE
+VALIDATE  BILLING_ALL  OK       25/25 months match control totals (from 2021-10 to 2023-10)
+ARCHIVE   P_202310     OK       resumed after interruption; exchanged into BILLING_ARCHIVE, read only
+ARCHIVE   2023-10      RESUMED  found staged rows from an interrupted run - resuming at step 2
+VALIDATE  BILLING_ALL  ERROR    24/25 months match control totals (from 2021-10 to 2023-10)
+ARCHIVE   P_202310     ERROR    SIMULATED FAILURE after step 1 (data is safe in BILLING_XCHG)
+\end{lstlisting}
+
+\section{Guard and monthly job}
+\needspace{0.25\textheight}
+\begin{lstlisting}[style=console, caption={Guard, then the monthly job for 2026-11 (46 s)}]
+SQL> exec dlm_pkg.purge_partition(date '2022-01-01', p_retention_months => 24)
+ORA-20010: PURGE 2022-01 refused: requested retention 24 months is below the
+           legal floor of 60 months
+
+SQL> exec dlm_pkg.run_lifecycle
+ACTION     STATUS     OPERATIONS  TOTAL_SEC ROWS_PROCESSED
+---------- ---------- ---------- ---------- --------------
+PURGE      OK                  1        .07         261676
+WARM       OK                  1       3.22         395535
+VALIDATE   OK                  1      15.57
+RUN_END    OK                  1      45.51
+MESSAGE: 48/48 months match control totals (from 2021-11 to 2025-10)
+
+=== Archived history is still one query away (BILLING_ALL) ===
+DISPUTED_2022_03        2740
+\end{lstlisting}
+
+\section{What the billing application cannot do}
+\needspace{0.25\textheight}
+\begin{lstlisting}[style=console, caption={Asserted security checks as \code{TELCO\_APP} (excerpt)}]
+PASS  S02 insert a bill in a HOT month (rolled back)
+PASS  S03 late insert dated in an archived month (2022-03) rejected  (ORA-1402)
+PASS  S05 direct write into the base table rejected  (ORA-942)
+PASS  S06 delete billing records rejected  (ORA-1031)
+PASS  S09 change retention policy rejected  (ORA-942)
+PASS  S10 run a lifecycle job rejected  (ORA-6550)
+PASS  S14 lock of reference data rejected (READ grant)  (ORA-1031)
+Security checks (TELCO_APP) passed: 14   failed: 0
+\end{lstlisting}

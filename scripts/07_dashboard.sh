@@ -21,7 +21,9 @@ case "${1:-}" in
   *) sed -n '2,7p' "$0"; exit 1 ;;
 esac
 
-compose up -d --build dashboard
+# rebuild when possible; offline (no registry), restart the existing image so the
+# dashboard reconnects to the reloaded database
+compose up -d --build dashboard || compose up -d --force-recreate --no-build dashboard
 url="http://localhost:8501"
 for _ in $(seq 1 30); do
   curl -fsS -o /dev/null "$url/_stcore/health" 2>/dev/null && break

@@ -1,141 +1,183 @@
 \chapter{Practical Usage Examples}\label{ch:usage}
 
-The following scenarios were executed on the full dataset (23.76 million rows) during the
-demonstration rehearsal. The outputs below are copied from \code{results/demo/}, with blank
-lines and timing lines removed. Before step~1 the policy had been applied as of the previous
-month (2026-10), so the scenarios show the routine monthly situation.
+The scenarios below were run on the full dataset (23.76 million rows) from the web dashboard
+(\code{scripts/07\_dashboard.sh}, then \url{http://localhost:8501}). Every button calls the same
+\code{DLM\_PKG} procedures as the command-line demonstration; nothing is simulated in the
+interface. Before the first scenario the policy had been applied as of the previous month
+(2026-10), so the scenarios show the routine job for November 2026. The same steps run from a
+terminal with \code{scripts/06\_demo.sh}; their console output is in
+Appendix~\ref{app:console}.
 
-Every scenario can also be run from a web dashboard (\code{scripts/07\_dashboard.sh}, then
-\url{http://localhost:8501}). It is built with Streamlit and shows the tiers, the business query
-on both designs, the dry run, the incident and its recovery, the monthly job and the security
-checks, each started by one button. The dashboard calls the same \code{DLM\_PKG} procedures as
-the scripts, and serialises write operations so two clicks cannot run a job twice.
-\code{scripts/07\_dashboard.sh --fresh} reloads the data and prepares the demonstration state.
+\section{Signing in with an Oracle account}
 
-\section{Scenario 1 -- State of the tiers}
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.6\linewidth]{demo/d00_signin}
+  \caption{Sign-in page of the dashboard}
+  \label{fig:signin}
+\end{figure}
 
-\needspace{0.3\textheight}
-\begin{lstlisting}[style=console, caption={\code{scripts/06\_demo.sh 1} (excerpt)}]
-=== BILLING_RECORDS partitions by tier ===
-TIER     TABLESPACE_N COMPRESS PARTITIONS FIRST_PART LAST_PART    NUM_ROWS
--------- ------------ -------- ---------- ---------- ---------- ----------
-HOT      TELCO_HOT    DISABLED         13 P_202510   P_202610      5359479
-WARM     TELCO_ARCH   ENABLED          24 P_202310   P_202509      8656225
-=== BILLING_ARCHIVE partitions ===
-PARTITIONS FIRST_PART LAST_PART    NUM_ROWS
----------- ---------- ---------- ----------
-        24 P_202110   P_202309      7049916
-\end{lstlisting}
+The dashboard opens on a sign-in page (Figure~\ref{fig:signin}). The user picks one of the three
+project accounts and types its password. Oracle checks the password itself: the dashboard opens a
+real connection and does not store it. A wrong password is refused with \code{ORA-01017}. The
+account then decides what the user sees: \code{TELCO\_OWNER} gets the operator console used in
+Sections~\ref{sec:use-tiers} to~\ref{sec:use-job}, while \code{TELCO\_ANALYST} and \code{TELCO\_APP}
+only get a workspace limited to their privileges (Section~\ref{sec:use-accounts}).
 
-Each tier is in the expected tablespace and format. Retained history is split between the
-online table (hot + warm) and the archive.
+\section{State of the tiers}\label{sec:use-tiers}
 
-\section{Scenario 2 -- Month-end revenue report (business scenario)}
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.74\linewidth]{demo/d01_overview}
+  \caption{Overview page: where every month of history lives}
+  \label{fig:use-overview}
+\end{figure}
 
-Finance asks for October 2026 revenue by service. The same statement runs on both designs and
-returns identical results (4 rows: 128\,397 voice, 64\,382 SMS, 214\,795 data and 21\,426
-roaming lines).
+Figure~\ref{fig:use-overview} reads the data dictionary of the live database. Each bar is one
+monthly partition and its colour is its tier: 13 HOT months in \code{TELCO\_HOT}, 24 WARM months
+compressed and read-only in \code{TELCO\_ARCH}, 24 months in \code{BILLING\_ARCHIVE}, and 11
+months older than 60 months already dropped. The bars grow from left to right because the
+operator's traffic grows over the six years. The exchange table is empty (STAGED~0), and the last
+integrity check matched all 48 frozen months with their control totals.
 
-\needspace{0.3\textheight}
-\begin{lstlisting}[style=console, caption={Execution plans of the same query on both designs}]
--- Baseline (heap table)
-| Id  | Operation          | Name                 | Rows  |
-|   0 | SELECT STATEMENT   |                      |       |
-|   1 |  HASH GROUP BY     |                      |     4 |
-|   2 |   TABLE ACCESS FULL| BILLING_RECORDS_BASE |   336K|
+\section{Month-end revenue report (business scenario)}
 
--- Partitioned design
-| Id  | Operation               | Name            | Rows  | Pstart| Pstop |
-|   0 | SELECT STATEMENT        |                 |       |       |       |
-|   1 |  HASH GROUP BY          |                 |     4 |       |       |
-|   2 |   PARTITION RANGE SINGLE|                 |   429K|    73 |    73 |
-|   3 |    TABLE ACCESS FULL    | BILLING_RECORDS |   429K|    73 |    73 |
-\end{lstlisting}
+Finance asks for the October 2026 revenue by service. The dashboard runs the same statement on the
+original heap table and on the partitioned table, and measures each run.
 
-The baseline must read the whole six-year table. One month is about 1.8\,\% of the rows,
-still too many for the \code{bill\_date} index. The partitioned plan reads one partition. For
-interval partitioning, Pstart/Pstop is the interval number counted from the first partition
-(month 73), not the partition's current position.
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.52\linewidth]{demo/d02_query_result}
+  \caption{The same report on both designs}
+  \label{fig:use-query}
+\end{figure}
 
-\section{Scenario 3 -- Dry run of the monthly job}
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.62\linewidth]{demo/d03_query_plans}
+  \caption{Execution plans of the report}
+  \label{fig:use-plans}
+\end{figure}
 
-\needspace{0.3\textheight}
-\begin{lstlisting}[style=console, caption={\code{exec dlm\_pkg.run\_lifecycle(p\_dry\_run => true)} for 2026-11}]
-ACTION       MONTHS FIRST_MONTH   LAST_MONTH
--------- ---------- ------------- ------------
-PURGE             1 2021-10       2021-10
-WARM              1 2025-10       2025-10
-ARCHIVE           1 2023-10       2023-10
-\end{lstlisting}
+Both designs return the same four rows (Figure~\ref{fig:use-query}). The baseline reads the whole
+table (\code{TABLE ACCESS FULL}, about 204,000 blocks), while the partitioned design reads only the
+October partition (\code{PARTITION RANGE SINGLE}, Figure~\ref{fig:use-plans}): 54 times fewer
+blocks. For interval partitioning, Pstart and Pstop give the interval number counted from the
+first partition (73), not the partition's current position. The elapsed time shown is a single run
+and depends on the cache; Chapter~\ref{ch:performance} reports medians of five runs.
 
-The operator can check exactly what the job will do before anything changes.
+\section{Dry run of the monthly job}
 
-\section{Scenario 4 -- Incident: archive job crashes, then recovers}
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.66\linewidth]{demo/d04_dry_run}
+  \caption{Dry run of \code{run\_lifecycle} for 2026-11}
+  \label{fig:use-dryrun}
+\end{figure}
 
-We simulate a crash right after the first exchange of the archive of 2023-10
-(\code{p\_simulate\_failure => 'AFTER\_STEP1'}).
+Before changing anything, the operator asks the job what it would do (Figure~\ref{fig:use-dryrun}).
+For November 2026 it plans one purge (2021-10, now 61 months old), one compression (2025-10, now
+13 months old) and one archive (2023-10, now 37 months old). The dry run only writes
+\code{PLANNED} lines in the job log; no partition changes.
 
-\needspace{0.3\textheight}
-\begin{lstlisting}[style=console, caption={Incident and recovery (\code{scripts/06\_demo.sh 4}, 16 s in total)}]
-=== Rows of 2023-10 before the incident ===
-     328606
-=== Archive job crashes right after step 1 (exchange out) ===
-ORA-20020: Simulated failure after step 1
-=== Where is the data? Not lost: it waits in BILLING_XCHG ===
-ROWS_IN_EXCHANGE_TABLE      328606
-=== Integrity check (2021-10 .. 2023-10) detects the incomplete month ===
-MONTHS_IN_ERROR             1
-=== Recovery: simply re-run the job ===
-PL/SQL procedure successfully completed.
-ROWS_ARCHIVED               328606
-ROWS_IN_EXCHANGE_TABLE      0
-MONTHS_IN_ERROR             0
-=== Audit trail ===
-ACTION    TARGET       STATUS   MESSAGE
-VALIDATE  BILLING_ALL  OK       25/25 months match control totals (from 2021-10 to 2023-10)
-ARCHIVE   P_202310     OK       resumed after interruption; exchanged into BILLING_ARCHIVE, read only
-ARCHIVE   2023-10      RESUMED  found staged rows from an interrupted run - resuming at step 2
-VALIDATE  BILLING_ALL  ERROR    24/25 months match control totals (from 2021-10 to 2023-10)
-ARCHIVE   P_202310     ERROR    SIMULATED FAILURE after step 1 (data is safe in BILLING_XCHG)
-\end{lstlisting}
+\section{Incident: the archive job crashes, then recovers}\label{sec:use-incident}
 
-No row was lost. The integrity check detected the incomplete month, a simple re-run resumed
-at step~2, and the audit trail records each event.
+We archive October 2023 and make the job stop right after its first exchange
+(\code{p\_simulate\_failure => 'AFTER\_STEP1'}), as if the server had failed at that moment.
 
-\section{Scenario 5 -- Guard and monthly job}
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.78\linewidth]{demo/d05_incident_detected}
+  \caption{After the crash and the integrity check}
+  \label{fig:use-crash}
+\end{figure}
 
-\needspace{0.3\textheight}
-\begin{lstlisting}[style=console, caption={Guard, then the monthly job for 2026-11 (46 s)}]
-SQL> exec dlm_pkg.purge_partition(date '2022-01-01', p_retention_months => 24)
-ORA-20010: PURGE 2022-01 refused: requested retention 24 months is below the
-           legal floor of 60 months
+The job stops with \code{ORA-20020} (Figure~\ref{fig:use-crash}). The 328,606 rows of the month
+are not lost: they wait in \code{BILLING\_XCHG}, outside both the online table and the archive.
+Because they are no longer visible through \code{BILLING\_ALL}, the integrity check compares every
+month with its control totals and reports one month in error.
 
-SQL> exec dlm_pkg.run_lifecycle
-ACTION     STATUS     OPERATIONS  TOTAL_SEC ROWS_PROCESSED
----------- ---------- ---------- ---------- --------------
-PURGE      OK                  1        .07         261676
-WARM       OK                  1       3.22         395535
-VALIDATE   OK                  1      15.57
-RUN_END    OK                  1      45.51
-MESSAGE: 48/48 months match control totals (from 2021-11 to 2025-10)
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.78\linewidth]{demo/d06_incident_recovered}
+  \caption{After the re-run of the job}
+  \label{fig:use-recovered}
+\end{figure}
 
-=== Archived history is still one query away (BILLING_ALL) ===
-DISPUTED_2022_03        2740
-\end{lstlisting}
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.86\linewidth]{demo/d06b_audit_trail}
+  \caption{Audit trail of the incident (\code{DLM\_JOB\_LOG}, newest first)}
+  \label{fig:use-audit}
+\end{figure}
 
-Purging a month of 261\,676 rows took 0.07~s. Compressing one month took 3.2~s. Most of the
-46-second run is statistics and the validation of the 48 frozen months (16~s).
+Recovery is a simple re-run of the job (Figure~\ref{fig:use-recovered}). Its first step finds the
+staged rows, skips the first exchange and resumes at step~2: the month is now in the archive, the
+exchange table is empty and the integrity check is back to zero months in error. The audit trail
+(Figure~\ref{fig:use-audit}) records each event with its status: the simulated failure
+(\code{ERROR}), the check that detected it, the resumed run (\code{RESUMED}) and the final check
+(\code{OK}). No row was lost and no manual repair was needed.
 
-\section{Scenario 6 -- What the billing application cannot do}
+\section{Guard and monthly job}\label{sec:use-job}
 
-\needspace{0.3\textheight}
-\begin{lstlisting}[style=console, caption={Asserted security checks as \code{TELCO\_APP} (excerpt)}]
-PASS  S02 insert a bill in a HOT month (rolled back)
-PASS  S03 late insert dated in an archived month (2022-03) rejected  (ORA-1402)
-PASS  S05 direct write into the base table rejected  (ORA-942)
-PASS  S06 delete billing records rejected  (ORA-1031)
-PASS  S09 change retention policy rejected  (ORA-942)
-PASS  S10 run a lifecycle job rejected  (ORA-6550)
-PASS  S14 lock of reference data rejected (READ grant)  (ORA-1031)
-Security checks (TELCO_APP) passed: 14   failed: 0
-\end{lstlisting}
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.66\linewidth]{demo/d07_guard}
+  \caption{A purge below the legal retention is refused}
+  \label{fig:use-guard}
+\end{figure}
+
+An operator asks to purge January 2022 with a 24-month retention (Figure~\ref{fig:use-guard}).
+\code{DLM\_PKG} refuses it with \code{ORA-20010}: the legal floor of 60 months is a parameter in
+\code{DLM\_CONFIG}, and not even the owner of the tables can go below it.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.74\linewidth]{demo/d08_monthly_job}
+  \caption{The monthly job for 2026-11}
+  \label{fig:use-job}
+\end{figure}
+
+The real monthly job then runs with one command (Figure~\ref{fig:use-job}). It drops October 2021
+(261,676 rows) in 0.07~s, compresses October 2025 in 3.3~s, and validates the 48 frozen months
+against their control totals (48/48). October 2023 is not archived again: the incident scenario
+already did it. Most of the 31.5-second run is validation and statistics, not data movement.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.62\linewidth]{demo/d09_archived_query}
+  \caption{Archived history is still one query away}
+  \label{fig:use-archived}
+\end{figure}
+
+Archived months stay queryable (Figure~\ref{fig:use-archived}): an auditor looking for the
+disputed bills of March 2022, a month stored in \code{BILLING\_ARCHIVE}, finds them with one query
+on the view \code{BILLING\_ALL}, which reads only that month's partition.
+
+\section{What each account can do}\label{sec:use-accounts}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{minipage}[t]{0.485\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{demo/d13_analyst}
+    \caption{\code{TELCO\_ANALYST}: a report, then a refused delete}
+    \label{fig:use-analyst}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.485\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{demo/d14_app}
+    \caption{\code{TELCO\_APP}: recent bills, then a refused late insert}
+    \label{fig:use-app}
+  \end{minipage}
+\end{figure}
+
+Signed in as \code{TELCO\_ANALYST} (Figure~\ref{fig:use-analyst}), Finance can run the monthly
+revenue report on any retained month through \code{BILLING\_ALL}, but every write is refused: the
+account only holds the \code{READ} privilege, so deleting the disputed bills fails with
+\code{ORA-01031}. Signed in as \code{TELCO\_APP} (Figure~\ref{fig:use-app}), the billing
+application sees a customer's recent bills through \code{BILLING\_CURRENT\_V}, which only exposes
+the current months. A new call dated in the current month is accepted (and rolled back by the
+demonstration), whereas a call dated March 2022 is refused with \code{ORA-01402}: the view's
+\code{WITH CHECK OPTION} keeps the application out of the history. The complete security checks
+are listed in Section~\ref{sec:security-tests}.

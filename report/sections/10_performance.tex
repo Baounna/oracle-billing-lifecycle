@@ -8,11 +8,9 @@
   \item Each query: one warm-up run and five measured runs; medians are reported. Logical reads
         (LIO), physical reads, redo, undo and CPU come from \code{V\$MYSTAT} deltas, and plans
         are saved in \code{results/plans/}.
-  \item \textbf{LIO is the primary indicator.} Full scans of the 1.6~GB baseline table use
-        serial direct-path reads, which bypass the buffer cache. Every baseline full scan
-        therefore reads about 204\,000 blocks from disk, and its elapsed time varies with the
-        laptop's I/O (from 0.5 to 2.6~s over five runs in one case). Partitions stay in cache.
-        Elapsed times are client-side, so sub-millisecond queries are mostly noise.
+  \item \textbf{LIO is the primary indicator.} Baseline full scans use direct-path reads that
+        bypass the buffer cache, so their elapsed time follows the laptop's I/O (0.5 to 2.6~s
+        over five runs in one case). Sub-millisecond client-side times are mostly noise.
 \end{itemize}
 
 \section{Query performance}
@@ -59,7 +57,7 @@ Q7 & Disputes in March 2022 & 383.0 & 8.9 & 163\,098 & 1\,690 & 43$\times$ / 97$
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.92\linewidth]{queries_before_lio}
+  \includegraphics[width=0.7\linewidth]{queries_before_lio}
   \caption{Logical reads per query on the full history (log scale)}
   \label{fig:lio}
 \end{figure}
@@ -83,7 +81,7 @@ Q7 & Disputes in March 2022 & 383.0 & 8.9 & 163\,098 & 1\,690 & 43$\times$ / 97$
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.92\linewidth]{queries_after_time}
+  \includegraphics[width=0.7\linewidth]{queries_after_time}
   \caption{Median elapsed time per query after the retention policy (log scale)}
   \label{fig:qafter}
 \end{figure}
@@ -124,7 +122,7 @@ the one-time warm catch-up of 60 months.
 
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.95\linewidth]{maintenance_time}
+  \includegraphics[width=0.7\linewidth]{maintenance_time}
   \caption{Maintenance time per operation (log scale)}
   \label{fig:maint}
 \end{figure}
@@ -164,22 +162,21 @@ Partitioned archive (\code{BILLING\_ARCHIVE}, 1 local index) & 0 & 587 \\
 \end{tabular}
 \end{table}
 
-After 36 of its 74 months were moved out, the baseline table did not shrink. It even grew,
-because new months were loaded above the high-water mark, and full scans still read about
-212\,000 blocks. The baseline archive also keeps the space of the months deleted from it.
-Releasing that space would require \code{SHRINK SPACE} or \code{MOVE} on large tables. With
-partitions, a purge releases space immediately and BASIC compression shrinks warm and
-archived months. The archive comparison combines compression, one index fewer and the space
-the baseline did not release.
+After 36 of its 74 months were moved out, the baseline table did not shrink: it even grew,
+because new months were loaded above the high-water mark, and the baseline archive keeps the space
+of the rows deleted from it (releasing it needs \code{SHRINK SPACE} or \code{MOVE}). With
+partitions, a purge releases space at once and BASIC compression shrinks the warm and archived
+months; one index fewer on the archive also contributes.
 
 \section{Integrity and reliability}
 
 After the whole benchmark, \textbf{62 of 62} retained months match their control totals in
-both designs (row count, amount total and fingerprint sum), and every purged month is absent.
-Together with the functional tests (crash and resume, interrupted warm, deliberate
-corruption detected) this supports the reliability indicators K8 and K9.
+both designs and every purged month is absent; with the crash and corruption tests, this
+supports K8 and K9.
 
 \section{Indicators against targets}
+
+Ten indicators are met; K4 is met for the archive itself, but the whole monthly job (8.9$\times$) stays just under its target (Section~\ref{sec:improvements}).
 
 \begin{longtable}{lp{0.3\linewidth}p{0.36\linewidth}l}
 \caption{KPI results}\label{tab:kpiresults}\\
@@ -199,13 +196,8 @@ K5 & purge $<$1~s & 0.02~s & met \\
 K6 & load + stats not slower & 2.0$\times$ and 2.5$\times$ faster (first gather slower, once) & met \\
 K7 & $\geq$25\,\% less storage & $-$44\,\% & met \\
 K8 & 100\,\% integrity & 62/62 months, both designs & met \\
-K9 & 0 rows lost, re-run recovers & T12--T17, T41, Scenario 4 & met \\
+K9 & 0 rows lost, re-run recovers & T12--T17, T41, Section~\ref{sec:use-incident} & met \\
 K10 & 100\,\% security checks & 25/25 & met \\
 K11 & one command per month & \code{dlm\_pkg.run\_lifecycle} & met \\
 \bottomrule
 \end{longtable}
-
-Ten indicators are met. K4 is met for the archive operation itself (62 times faster). When
-the warm step that the archive depends on is included, the whole monthly job is 8.9 times
-faster, just under the 10$\times$ target. Section~\ref{sec:improvements} discusses how to
-reduce the warm cost.

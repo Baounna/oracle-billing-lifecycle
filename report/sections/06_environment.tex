@@ -74,5 +74,6 @@ A smoke configuration (3\,000 rows per month) runs the same chain in about one m
 used for the destructive functional and security tests (\code{scripts/04\_run\_tests.sh}).
 
 \code{scripts/07\_dashboard.sh} starts the web dashboard (Chapter~\ref{ch:usage}) as a third
-Compose service built from the tools image. It listens on \url{http://localhost:8501} only,
-and reads the account passwords from \code{.env} without ever displaying them.
+Compose service built from the tools image. It listens on \url{http://localhost:8501} only.
+Users sign in with a project account; Oracle checks the password, and the dashboard reads its own
+credentials from \code{.env} without ever displaying them.
