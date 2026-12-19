@@ -940,14 +940,16 @@ def _security_block(path: Path) -> str:
     return "\n".join(lines[start:end])
 
 
-def run_security(user: str, pw_env: str, path: Path) -> pd.DataFrame:
+def run_security(user: str, pw_env: str, path: Path, policy: dict) -> pd.DataFrame:
     conn = oracledb.connect(user=user, password=os.environ[pw_env], dsn=_dsn())
     try:
         cur = conn.cursor()
         cur.callproc("dbms_output.enable", [None])
         err = None
         try:
-            cur.execute(_security_block(path))
+            binds = ({"policy_month": policy["AS_OF_MONTH"], "hot_months": policy["HOT_MONTHS"]}
+                     if user == "TELCO_APP" else {})
+            cur.execute(_security_block(path), binds)
         except oracledb.DatabaseError as exc:
             err = exc.args[0].message
         line, status = cur.var(str), cur.var(int)
@@ -992,7 +994,7 @@ def page_security(p, tiers):
                          disabled=state != "DONE"):
                 with st.spinner("Checking ..."):
                     st.session_state[f"sec_{user}"] = run_security(
-                        user, env, ROOT / "sql" / "03_tests" / fname)
+                        user, env, ROOT / "sql" / "03_tests" / fname, p)
             df = st.session_state.get(f"sec_{user}")
             if df is not None:
                 ok = not df.empty and (df.result == "PASS").all()
@@ -1356,10 +1358,6 @@ def try_statement(sql: str, binds=None):
         st.error(f"Refused by Oracle: {msg}", icon=":material/block:")
 
 
-MONTHS = [f"{y}-{m:02d}" for y in range(2021, 2027) for m in range(1, 13)
-          if "2021-11" <= f"{y}-{m:02d}" <= "2026-10"]
-
-
 def _month_range(label: str):
     d1 = dt.datetime.strptime(label, "%Y-%m").date()
     return d1, add_months(d1, 1)
@@ -1371,7 +1369,11 @@ def page_analyst(p, tiers):
             "<code>BILLING_ALL</code> (online table + archive). Every write is refused by Oracle.")
 
     st.subheader("1. Monthly revenue report")
-    month = st.selectbox("Month", MONTHS, index=MONTHS.index("2026-10"), key="an_rev")
+    months = tiers.loc[tiers.tier.isin(["HOT", "WARM", "ARCHIVE"]), "label"].tolist()
+    if not months:
+        st.info("No billing history available.")
+        return
+    month = st.selectbox("Month", months, index=len(months) - 1, key="an_rev")
     if st.button("Run the report", type="primary", icon=":material/query_stats:"):
         d1, d2 = _month_range(month)
         t0 = time.perf_counter()
@@ -1386,7 +1388,8 @@ def page_analyst(p, tiers):
         st.dataframe(df, hide_index=True, use_container_width=True)
 
     st.subheader("2. Disputed bills of an archived month")
-    month2 = st.selectbox("Month", MONTHS, index=MONTHS.index("2022-03"), key="an_disp")
+    month2 = st.selectbox("Month", months, index=months.index("2022-03") if "2022-03" in months else 0,
+                          key="an_disp")
     if st.button("Find the disputed bills", icon=":material/search:"):
         d1, d2 = _month_range(month2)
         df = uq("""select record_id, customer_id, bill_date, service_type, amount
@@ -1439,10 +1442,16 @@ def page_app(p, tiers):
 
     st.subheader("2. Record a new call")
     late_ok = demo_state(p, tiers) == "DONE"
-    dates = {"2026-10-15 (current month)": dt.datetime(2026, 10, 15, 10, 0)}
+    latest = tiers.loc[tiers.tier == "HOT", "month"].max()
+    if pd.isna(latest):
+        st.info("No HOT month available.")
+        return
+    current = latest.to_pydatetime().replace(day=15, hour=10)
+    dates = {f"{current:%Y-%m-%d} (latest loaded month)": current}
     if late_ok:
         dates["2022-03-15 (archived month)"] = dt.datetime(2022, 3, 15, 10, 0)
-        dates["2027-01-15 (future month)"] = dt.datetime(2027, 1, 15, 10, 0)
+        future = dt.datetime.combine(add_months(p["as_of"], 2).replace(day=15), dt.time(10))
+        dates[f"{future:%Y-%m-%d} (future month)"] = future
     else:
         st.caption("Dates outside the window are offered after the monthly job: a refused late "
                    "insert can leave an empty partition, which the next monthly job removes.")

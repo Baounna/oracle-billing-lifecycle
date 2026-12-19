@@ -5,9 +5,28 @@
 -- into old months, delete history, change retention or run DDL.
 -- Each check asserts the expected outcome; the script fails if any check fails.
 -- =============================================================================
+-- Policy month and HOT window come from DLM_CONFIG: scripts/lib.sh
+-- (run_security_app) passes them as defines, the dashboard binds them.
+variable policy_month varchar2(7)
+variable hot_months number
+set feedback off
+exec :policy_month := '&policy_month';
+exec :hot_months := &hot_months;
+set feedback on
 declare
   g_pass number := 0;
   g_fail number := 0;
+  l_as_of date := to_date(:policy_month || '-01', 'YYYY-MM-DD');
+  l_before date := add_months(l_as_of, -:hot_months) - 1;
+  l_after date := add_months(l_as_of, 2);
+  l_hot date := add_months(l_as_of, -1);  -- last closed month, always HOT
+
+  function boundary_insert(p_id number, p_day date) return varchar2 is
+  begin
+    return 'insert into telco_owner.billing_current_v values (' || p_id || ', '
+      || to_char(p_day, 'YYYYMM') || '000001, 1, 1, date '''
+      || to_char(p_day, 'YYYY-MM-DD') || ''', ''SMS'', ''CAS'', null, null, 0.35, 0.07, ''UNPAID'')';
+  end;
 
   -- p_alt: second acceptable code (a row aimed at a read-only partition is
   -- rejected with ORA-14466 before the view's check option, ORA-01402)
@@ -36,10 +55,10 @@ declare
   end;
 begin
   expect('S01 read current billing data through the write window',
-    'select count(*) from telco_owner.billing_current_v where bill_date >= date ''2026-10-01''', 0);
-  expect('S02 insert a bill in a HOT month (rolled back)',
-    'insert into telco_owner.billing_current_v values (999000000001, 202610000001, 1, 1,
-       date ''2026-10-05'', ''SMS'', ''CAS'', null, null, 0.35, 0.07, ''UNPAID'')', 0);
+    'select count(*) from telco_owner.billing_current_v where bill_date >= date '''
+      || to_char(add_months(l_as_of, -:hot_months), 'YYYY-MM-DD') || '''', 0);
+  expect('S02 insert a bill in a HOT month (' || to_char(l_hot, 'YYYY-MM') || ', rolled back)',
+         boundary_insert(999000000001, l_hot + 4), 0);
   expect('S03 late insert dated in an archived month (2022-03) rejected',
     'insert into telco_owner.billing_current_v values (999000000002, 202203000001, 1, 1,
        date ''2022-03-10'', ''SMS'', ''CAS'', null, null, 0.35, 0.07, ''PAID'')', -1402);
@@ -61,12 +80,10 @@ begin
     'begin telco_owner.dlm_pkg.purge_partition(date ''2025-01-01''); end;', -6550);
   expect('S11 DDL rejected',
     'create table hack (x number)', -1031);
-  expect('S12 insert in the first non-HOT month (2025-10, window boundary) rejected',
-    'insert into telco_owner.billing_current_v values (999000000006, 202510000001, 1, 1,
-       date ''2025-10-31'', ''SMS'', ''CAS'', null, null, 0.35, 0.07, ''PAID'')', -1402, -14466);
-  expect('S13 insert just after the window (2027-01) rejected',
-    'insert into telco_owner.billing_current_v values (999000000007, 202701000001, 1, 1,
-       date ''2027-01-01'', ''SMS'', ''CAS'', null, null, 0.35, 0.07, ''UNPAID'')', -1402);
+  expect('S12 insert in the first non-HOT month (' || to_char(l_before, 'YYYY-MM') ||
+         ', window boundary) rejected', boundary_insert(999000000006, l_before), -1402, -14466);
+  expect('S13 insert just after the window (' || to_char(l_after, 'YYYY-MM') || ') rejected',
+         boundary_insert(999000000007, l_after), -1402);
   expect('S14 lock of reference data rejected (READ grant)',
     'lock table telco_owner.customers in exclusive mode nowait', -1031);
 

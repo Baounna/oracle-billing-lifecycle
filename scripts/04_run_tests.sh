@@ -12,7 +12,7 @@ log "Functional tests (lifecycle, guards, incident recovery, integrity)"
 run_sql_owner "$T/01_functional_tests.sql" | grep -vE '^Elapsed|^$' | tee "$OUT/functional_tests.txt"
 
 log "Security tests - TELCO_APP"
-run_sql_as TELCO_APP TELCO_APP_PASSWORD "$T/02_security_app.sql" \
+run_security_app \
   | grep -vE '^Elapsed|^$' | tee "$OUT/security_app.txt"
 
 log "Security tests - TELCO_ANALYST"

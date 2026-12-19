@@ -18,5 +18,5 @@ case "$1" in
   3) run_sql_owner "$D/03_dry_run.sql" ;;
   4) run_sql_owner "$D/04_incident.sql" ;;
   5) run_sql_owner "$D/05_lifecycle.sql"; run_sql_owner "$D/01_state.sql" ;;
-  6) run_sql_as TELCO_APP TELCO_APP_PASSWORD "$ROOT_DIR/sql/03_tests/02_security_app.sql" ;;
+  6) run_security_app ;;
 esac 2>&1 | grep -vE '^$'

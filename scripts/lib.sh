@@ -68,6 +68,28 @@ run_sql_as() {
 
 run_sql_owner() { local f="$1"; shift; run_sql_as TELCO_OWNER TELCO_OWNER_PASSWORD "$f" "$@"; }
 
+# policy_param <NAME>  ->  value of a DLM_CONFIG parameter, read as the owner
+# (TELCO_APP cannot read DLM_CONFIG, so its tests receive the policy as defines).
+policy_param() {
+  local q; q="$(mktemp)"
+  printf "set heading off feedback off timing off pagesize 0\nselect param_value from dlm_config where param_name = '%s';\n" "$1" > "$q"
+  run_sql_owner "$q" | tr -d '[:space:]' || true   # checked by the caller
+  rm -f "$q"
+}
+
+# security tests of TELCO_APP, aligned with the active policy month
+run_security_app() {
+  local month hot
+  month="$(policy_param AS_OF_MONTH)"
+  hot="$(policy_param HOT_MONTHS)"
+  if [[ ! "$month" =~ ^[0-9]{4}-[0-9]{2}$ || ! "$hot" =~ ^[0-9]+$ ]]; then
+    echo "Cannot read AS_OF_MONTH / HOT_MONTHS from DLM_CONFIG (is the schema created?)" >&2
+    return 1
+  fi
+  run_sql_as TELCO_APP TELCO_APP_PASSWORD "$ROOT_DIR/sql/03_tests/02_security_app.sql" \
+    "policy_month=$month" "hot_months=$hot"
+}
+
 # Free space (GB) on the disk that stores Docker data (POSIX df: macOS + Linux).
 # Linux: Docker's root dir (e.g. /var/lib/docker) is visible on the host.
 # Docker Desktop: it lives inside the VM disk image, stored under $HOME.
